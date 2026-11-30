@@ -405,29 +405,232 @@ Dans la VM (~/tp3), lancez ces commandes
     docker compose logs api | head -n 5
     curl -s http://localhost:5000
     curl -s http://localhost:5000/sante
-    
-    # Tests d'envoi et de lecture de fichiers
-    echo "Relevé de notes fictif" > releve.txt
-    curl -s -F "fichier=@releve.txt" http://localhost:5000/fichiers
-    curl -s -F "fichier=@/etc/hostname" http://localhost:5000/fichiers
-    curl -s http://localhost:5000/fichiers
-    curl -s http://localhost:5000/fichiers/1
-    curl -s -F "autre=@releve.txt" http://localhost:5000/fichiers
-    
-    # Vérification dans PostgreSQL
+
+  '''
+
+
+  ''' sortie 
+
+
+  <img width="936" height="95" alt="image" src="https://github.com/user-attachments/assets/c3ac7cea-706d-46fa-8bf9-f39cddd17b3a" />
+
+  '''
+
+  ''' terminal 
+  
+      # Tests d'envoi et de lecture de fichiers
+      echo "Relevé de notes fictif" > releve.txt
+      curl -s -F "fichier=@releve.txt" http://localhost:5000/fichiers
+      curl -s -F "fichier=@/etc/hostname" http://localhost:5000/fichiers
+      curl -s http://localhost:5000/fichiers
+      curl -s http://localhost:5000/fichiers/1
+      curl -s -F "autre=@releve.txt" http://localhost:5000/fichiers
+      
+      # Vérification dans PostgreSQL
+      docker compose exec db psql -U app -d app -c "SELECT id, nom, cle, taille FROM fichiers;"
+                  
+'''
+
+''' sortie 
+
+
+<img width="956" height="397" alt="image" src="https://github.com/user-attachments/assets/8a6121ce-1543-4717-b795-330adeff85da" />
+
+'''
+
+**VeriVérifier les deux côtés : les objets dans la console MinIO (bucket fichiers), les lignes dans PostgreSQL**
+
+''' terminal 
+
     docker compose exec db psql -U app -d app -c "SELECT id, nom, cle, taille FROM fichiers;"
-                
+
+''' 
+
+''' sortie 
+
+<img width="937" height="140" alt="image" src="https://github.com/user-attachments/assets/ad5c1033-381e-44d2-92ea-5bb47fc924ca" />
+
+<img width="1359" height="669" alt="image" src="https://github.com/user-attachments/assets/fbb03135-2ee0-40fa-96fe-afad7fc1dfa9" />
+
+'''
+
+**Deposer Déposer une image depuis Windows 
+
+''' terminal 
+
+    curl.exe -F "fichier=@C:\Users\sanog\OneDrive\Imágenes\B6.jpg" http://127.0.0.1:5000/fichiers
+
+'''
+
+''' sortie 
+
+<img width="944" height="122" alt="image" src="https://github.com/user-attachments/assets/c61356aa-3f60-4f17-bbcc-f91a9e1ba195" />
+
+<img width="1354" height="672" alt="image" src="https://github.com/user-attachments/assets/1d2d0955-3455-4ae7-ac18-214e06c8fc0f" />
+
+'''
+
+
+
+**Réponses aux questions — Partie 3**
+
+**Q1. Pourquoi l'API ajoute-t-elle un identifiant aléatoire (uuid4) devant le nom du fichier pour construire la clé ? Que se passerait-il si deux étudiants déposaient chacun un fichier photo.jpg ?**
+
+• Raison : L'identifiant uuid4 garantit que chaque objet stocké dans le bucket MinIO possède une clé strictement unique, quel que soit le nom original du fichier envoyé par l'utilisateur.
+
+• Sans uuid4 : Dans un stockage objet (S3/MinIO), une clé identique écrase silencieusement l'objet existant. Si deux étudiants déposaient photo.jpg, le fichier du second étudiant remplacerait celui du premier dans le bucket, et les deux entrées en base de données pointeraient alors vers la même image (celle du second étudiant).
+
+**Q2. Que trouve-t-on dans PostgreSQL et que trouve-t-on dans MinIO pour un même fichier ? Pourquoi ne pas stocker directement le fichier dans la base ?**
+
+• Dans PostgreSQL : On trouve uniquement les métadonnées structurées du fichier dans la table fichiers : son identifiant (id), son nom d'origine (nom), sa clé unique S3 (cle), sa taille en octets (taille) et sa date de dépôt (depose_le).
+
+• Dans MinIO : On trouve le contenu binaire brut du fichier lui-même (l'objet stocké sous sa clé unique).
+
+• Pourquoi séparer : Stocker des fichiers lourds (images, PDF, vidéos) directement dans une base relationnelle (en BLOB/BYTEA) dégrade fortement les performances des requêtes, ralentit les sauvegardes, sature la mémoire cache de la base et coûte beaucoup plus cher que le stockage objet, qui est conçu pour monter en charge à moindre coût.
+
+**Q3. Dans le code, quelles lignes faudrait-il changer pour utiliser Amazon S3 au lieu de MinIO ? Et dans le fichier Compose ?**
+
+• Dans le code (api/app.py) :
+
+	• Dans l'initialisation du client boto3.client("s3", ...), il faut supprimer la ligne endpoint_url=os.environ["S3_ENDPOINT"], (sans endpoint personnalisé, boto3 utilise automatiquement les serveurs officiels d'Amazon S3).
+	• Il faut également adapter region_name="us-east-1" à la région AWS réelle où le bucket a été créé (par exemple "eu-west-3" pour Paris).
+  
+• Dans docker-compose.yml :
+
+	• Supprimer entièrement le service minio et le volume minio-data.
+	• Dans le service api, retirer la dépendance minio sous depends_on et supprimer la variable S3_ENDPOINT.
+	• Remplacer les valeurs de S3_ACCESS_KEY, S3_SECRET_KEY et S3_BUCKET par les clés d'accès IAM et le nom du bucket créés sur AWS.
+  
+**Q4. L'API attend la base et le stockage au démarrage (fonction initialiser). Pourquoi est-ce nécessaire même avec depends_on ?**
+
+• Dans Docker Compose, depends_on avec condition: service_started (utilisé pour minio) attend uniquement que le conteneur soit lancé, et non que le serveur interne soit prêt à traiter des requêtes HTTP/S3.
+
+• Même pour PostgreSQL (service_healthy), des latences réseau ou de création de base peuvent survenir au premier démarrage. La boucle de tentatives dans initialiser() rend l'API résiliente en lui évitant de planter immédiatement si elle démarre une fraction de seconde trop tôt.
+
+
+### Partie 4 — Sortir les secrets et nettoyer 
+
+Toutes les commandes suivantes s'exécutent dans le terminal SSH sur la VM (~/tp3).
+
+
+**1. Créer le fichier .env et l'exclure de Git**
+
+''' terminal 
+
+    cd ~/tp3
+    cat > .env <<'EOF'
+    POSTGRES_PASSWORD=app_mdp
+    MINIO_ROOT_PASSWORD=tp3-secret-123
+    EOF
+    chmod 600 .env
+    echo ".env" >> .gitignore
+
+'''
+
+
+**2. Remplacer les mots de passe en dur dans docker-compose.yml**
+
+
+''' terminal 
+
+    cat > docker-compose.yml <<'EOF'
+    services:
+      api:
+        build: ./api
+        ports: ["5000:5000"]
+        environment:
+          BINOME: "douti"
+          DATABASE_URL: postgresql://app:${POSTGRES_PASSWORD}@db:5432/app
+          S3_ENDPOINT: http://minio:9000
+          S3_ACCESS_KEY: tp3admin
+          S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+          S3_BUCKET: fichiers
+        depends_on:
+          db:
+            condition: service_healthy
+          minio:
+            condition: service_started
+    
+      db:
+        image: postgres:17
+        environment:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+          POSTGRES_DB: app
+        volumes:
+          - db-data:/var/lib/postgresql/data
+        healthcheck:
+          test: ["CMD-SHELL", "pg_isready -U app -d app"]
+          interval: 5s
+          timeout: 3s
+          retries: 10
+    
+      minio:
+        image: cgr.dev/chainguard/minio:latest
+        user: "0:0"
+        command: ["server", "/data", "--console-address", ":9001"]
+        environment:
+          MINIO_ROOT_USER: tp3admin
+          MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+        ports: ["9001:9001"]
+        volumes:
+          - minio-data:/data
+    
+    volumes:
+      db-data:
+      minio-data:
+    EOF
+
+'''
+
+
+**3. Vérifier la substitution et tester l'API**
+
+''' terminal 
+
+    grep -n 'PASSWORD\|SECRET\|DATABASE_URL' docker-compose.yml
+    docker compose config | grep -n 'PASSWORD\|SECRET'
+    docker compose up -d && curl -s http://localhost:5000/sante; echo ""
+    
+'''
+
+''' sortie 
+
+<img width="953" height="368" alt="image" src="https://github.com/user-attachments/assets/7aa87d07-f53e-4ef1-862a-bf53678973cf" />
+
+'''
+
+
+**4. Arrêter proprement l'application en gardant les volumes (pour la séance 6)**
+
+''' terminal 
+
+    docker compose down
+    docker volume ls | grep tp3
+'''
+
+''' sortie 
+
+<img width="957" height="230" alt="image" src="https://github.com/user-attachments/assets/2e8b4b7c-9a6d-4a7b-92b0-8047fdda94e1" />
+
 '''
 
 
 
 
+**Réponses aux questions — Partie 4**
+
+**• Q1. Que montre docker compose config à la place de ${POSTGRES_PASSWORD} ? Le secret a-t-il disparu de la machine ou seulement du dépôt Git ?**
+
+	• docker compose config affiche la configuration finale résolue avec les vraies valeurs en clair (app_mdp et tp3-secret-123).
+	• Le secret n'a pas disparu de la machine : il reste stocké localement dans le fichier .env (protégé par chmod 600) pour que Docker Compose puisse le lire. En revanche, grâce au .gitignore, il a disparu de l'historique et du dépôt Git (il ne sera donc pas envoyé sur GitHub).
+  
+**• Q2. Citez deux solutions plus sûres qu'un fichier .env pour gérer des secrets dans le cloud :**
+
+	1. Un gestionnaire de secrets managé (Secret Manager) fourni par l'hébergeur cloud, comme AWS Secrets Manager (ou AWS Systems Manager Parameter Store), Azure Key Vault ou Google Cloud Secret Manager, qui chiffrent les secrets au repos, gèrent la rotation automatique et tracent les accès.
+  
+	2. HashiCorp Vault (ou les secrets natifs d'un orchestrateur comme Docker Swarm Secrets / Kubernetes Secrets), qui injectent les secrets directement en mémoire dans les conteneurs sans jamais les écrire en clair sur le disque.
 
 
 
 
-
-
-
-
-      
